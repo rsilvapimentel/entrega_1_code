@@ -1,0 +1,20 @@
+[project]
+name = "distance"
+version = "0.1.0"
+description = ""
+authors = [
+    {name = "Alejandro Dinamarca",email = "dinamarcalejandro@gmail.com"}
+]
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "grpcio",
+    "protobuf (>=6.32.1,<7.0.0)",
+    "geopy (>=2.4.1,<3.0.0)",
+    "grpcio-tools (>=1.75.1,<2.0.0)",
+]
+
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
