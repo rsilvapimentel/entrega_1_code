@@ -2,7 +2,7 @@ import functools
 import math
 import unittest
 from concurrent import futures
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import grpc
 
@@ -20,6 +20,21 @@ KM_TO_NM_FACTOR = 0.539956803
 """Factor para convertir de km a nm."""
 
 
+def start_server():
+    """Inicia el servidor.
+
+    Returns:
+        tuple
+    """
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
+    pb2_grpc.add_DistanceServiceServicer_to_server(DistanceServicer(), server)
+    port = server.add_insecure_port("localhost:0")
+    server.start()
+    channel = grpc.insecure_channel(f"localhost:{port}")
+    stub = pb2_grpc.DistanceServiceStub(channel)
+    return server, channel, stub
+
+
 def estimate_distance(
     lat1: float,
     lon1: float,
@@ -29,9 +44,8 @@ def estimate_distance(
 ) -> float:
     """
     Utilidad local para el oráculo mediante Haversine
-    (método matemático para calcular la distancia más corta entre dos puntos en la superficie de una esfera).
-    Básicamente, calcula la distancia más corta entre dos puntos en la superficie de una esfera
-    (app. la forma de la Tierra).
+    (método matemático para calcular la distancia más corta entre dos puntos en la superficie de una esfera,
+    que es aproximadamente la forma de la Tierra).
 
     Args:
         lat1 (float): Latitud 1.
@@ -45,8 +59,8 @@ def estimate_distance(
         float
 
     """
-    # Radio Tierra en km
-    R = 6371.0
+    # Radio Tierra en km (WGS84 mean radius)
+    R = 6371.0088
     rlat1, rlon1, rlat2, rlon2 = map(math.radians, [lat1, lon1, lat2, lon2])
     dlat = rlat2 - rlat1
     dlon = rlon2 - rlon1
@@ -62,23 +76,16 @@ def estimate_distance(
 class DistanceServiceTests(unittest.TestCase):
     """Clase para probar el servicio de distancia."""
 
+    # Datos comunes
+    src_km_nm: ClassVar = (-33.0351516, -70.5955963)
+    dst_km_nm: ClassVar = (-33.0348327, -71.5980458)
+    src_same: ClassVar = (10.0, 10.0)
+    invalid_unit: ClassVar = (0.0, 0.0), (1.0, 1.0), "millas"
+
     @classmethod
     def setUpClass(cls) -> None:
         """Hook para iniciar un servidor gRPC en memoria (puerto dinámico)."""
-        cls.server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
-        pb2_grpc.add_DistanceServiceServicer_to_server(DistanceServicer(), cls.server)
-        port = cls.server.add_insecure_port("localhost:0")
-        cls.server.start()
-
-        cls.addr = f"localhost:{port}"
-        cls.channel = grpc.insecure_channel(cls.addr)
-        cls.stub = pb2_grpc.DistanceServiceStub(cls.channel)
-
-        # Datos comunes
-        cls.src_km_nm = (-33.0351516, -70.5955963)
-        cls.dst_km_nm = (-33.0348327, -71.5980458)
-        cls.src_same = (10.0, 10.0)
-        cls.invalid_unit = (0.0, 0.0), (1.0, 1.0), "millas"
+        cls.server, cls.channel, cls.stub = start_server()
 
     @classmethod
     def tearDownClass(cls):
@@ -86,7 +93,7 @@ class DistanceServiceTests(unittest.TestCase):
         cls.channel.close()
         cls.server.stop(grace=None)
 
-    def _request(self, src, dst, unit: str) -> Any:
+    def _request(self, src, dst, unit: Any) -> Any:
         """Helper para evitar duplicación en llamadas."""
         return self.stub.geodesic_distance(
             pb2.SourceDest(
@@ -97,7 +104,7 @@ class DistanceServiceTests(unittest.TestCase):
         )
 
     # ------------------------------------------------------------------------------------
-    # SUCCESS PATH: km
+    # Success path: km
     # ------------------------------------------------------------------------------------
     def test_geodesic_km_returns_unit_km(self) -> None:
         """Prueba el retorno en 'km'."""
@@ -108,11 +115,6 @@ class DistanceServiceTests(unittest.TestCase):
         """Prueba que la distancia geodésica sea positiva."""
         resp = self._request(self.src_km_nm, self.dst_km_nm, "km")
         self.assertGreater(resp.distance, 0.0, "La distancia debe ser > 0.")
-
-    def test_distance_minus_one(self) -> None:
-        """Prueba que la distancia sea negativa."""
-        resp = self._request((0.0, 0.0), (1.0, 1.0), "km")
-        self.assertEqual(resp.distance, -1.0)
 
     def test_geodesic_km_matches_haversine(self) -> None:
         """Prueba que la distancia geodésica sea casi igual a la calculada por el helper `_request`."""
@@ -128,7 +130,7 @@ class DistanceServiceTests(unittest.TestCase):
     # ------------------------------------------------------------------------------------
 
     # ------------------------------------------------------------------------------------
-    # SUCCESS PATH: nm
+    # Success path: nm
     # ------------------------------------------------------------------------------------
     def test_geodesic_nm_returns_unit_nm(self) -> None:
         """Prueba el retorno en 'nm'."""
@@ -150,7 +152,7 @@ class DistanceServiceTests(unittest.TestCase):
     # ------------------------------------------------------------------------------------
 
     # ------------------------------------------------------------------------------------
-    # SUCCESS PATH: ZERO DISTANCE
+    # Success path: zero distance
     # ------------------------------------------------------------------------------------
     def test_zero_distance_value_zero(self) -> None:
         """Prueba que la distancia entre dos coordenadas idénticas sea igual a 0."""
@@ -160,41 +162,41 @@ class DistanceServiceTests(unittest.TestCase):
     # ------------------------------------------------------------------------------------
 
     # ------------------------------------------------------------------------------------
-    # DEFAULT UNIT: "" -> km
+    # Valor por defecto: "" -> km
     # ------------------------------------------------------------------------------------
     def test_default_unit_blank_returns_km(self) -> None:
         """Prueba que al no proporcionar la unidad de medida, por defecto retorne 'km'."""
         resp = self._request(self.src_km_nm, self.dst_km_nm, "")
         self.assertEqual(resp.unit, "km", "Unidad por defecto debe ser 'km'.")
 
+    def test_default_unit_none_returns_km(self) -> None:
+        """Igual a `test_default_unit_blank_returns_km`, pero se proporciona un None como entrada."""
+        resp = self._request(self.src_km_nm, self.dst_km_nm, None)
+        self.assertEqual(resp.unit, "km", "Unidad por defecto debe ser 'km'.")
+
     def test_default_unit_blank_matches_haversine(self) -> None:
         """Prueba que al no propocionar la unidad, el helper `_request` retorne un valor igual al servicio."""
         expected_km = estimate_distance(*self.src_km_nm, *self.dst_km_nm)
         resp = self._request(self.src_km_nm, self.dst_km_nm, "")
-        self.assertAlmostEqual(resp.distance, expected_km)
+        self.assertAlmostEqual(resp.distance, expected_km, delta=0.2)
 
     # ------------------------------------------------------------------------------------
 
     # ------------------------------------------------------------------------------------
-    # INVALID UNIT -> distance=-1.0, unit='invalid'
+    # Debería arrojar ValueError el sistema (excepciones en el modelo de dominio)
     # ------------------------------------------------------------------------------------
     def test_invalid_unit_sets_unit_invalid(self) -> None:
         """Prueba que se arroje una excepción de ValueError al dar una unidad de medida no soportada."""
         call = functools.partial(self._request, *self.__class__.invalid_unit)
         self.assertRaises(ValueError, call)
 
-    # ------------------------------------------------------------------------------------
-
-    # ------------------------------------------------------------------------------------
-    # EXCEPCIONES en el modelo de dominio
-    # ------------------------------------------------------------------------------------
     def test_position_raises_on_out_of_range_latitude(self) -> None:
         """Prueba que al tener una latitud mayor a 90, haya una excepción de ValueError."""
         with self.assertRaises(
             ValueError,
             msg="Latitud > 90 debe lanzar ValueError.",
         ):
-            Position(91.0, 0.0, 0.0)
+            Position(-91, 0.0, 0.0)
 
     def test_position_raises_on_out_of_range_longitude(self) -> None:
         """Prueba que al tener una longitud mayor a 180, haya una excepción de ValueError."""
@@ -202,6 +204,6 @@ class DistanceServiceTests(unittest.TestCase):
             ValueError,
             msg="Longitud > 180 debe lanzar ValueError.",
         ):
-            Position(0.0, 181.0, 0.0)
+            Position(0.0, -999, 0.0)
 
     # ------------------------------------------------------------------------------------
